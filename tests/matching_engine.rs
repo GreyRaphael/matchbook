@@ -1,0 +1,636 @@
+//! 撮合引擎核心集成测试（完整覆盖 16 组撮合场景与订单全生命周期操作）。
+
+use matchcore::{ErrorCode, MarketHandler, MarketManager, Order, OrderBook, Symbol, TimeInForce};
+
+fn setup_market() -> MarketManager {
+    let mut market = MarketManager::new().with_matching(true);
+    let sym = Symbol::new(0, "TEST");
+    market.add_symbol(sym).unwrap();
+    market.add_order_book(sym).unwrap();
+    market
+}
+
+fn book_orders(book: &OrderBook) -> (usize, usize) {
+    let bid_orders: usize = book.bids().map(|l| l.orders).sum();
+    let ask_orders: usize = book.asks().map(|l| l.orders).sum();
+    (bid_orders, ask_orders)
+}
+
+fn book_volume(book: &OrderBook) -> (u64, u64) {
+    let bid_vol: u64 = book.bids().map(|l| l.total_volume).sum();
+    let ask_vol: u64 = book.asks().map(|l| l.total_volume).sum();
+    (bid_vol, ask_vol)
+}
+
+fn book_visible_volume(book: &OrderBook) -> (u64, u64) {
+    let bid_vol: u64 = book.bids().map(|l| l.visible_volume).sum();
+    let ask_vol: u64 = book.asks().map(|l| l.visible_volume).sum();
+    (bid_vol, ask_vol)
+}
+
+fn book_stop_orders(book: &OrderBook) -> (usize, usize) {
+    let buy: usize = book
+        .buy_stop_levels()
+        .chain(book.trailing_buy_stop_levels())
+        .map(|l| l.orders)
+        .sum();
+    let sell: usize = book
+        .sell_stop_levels()
+        .chain(book.trailing_sell_stop_levels())
+        .map(|l| l.orders)
+        .sum();
+    (buy, sell)
+}
+
+fn book_stop_volume(book: &OrderBook) -> (u64, u64) {
+    let buy: u64 = book
+        .buy_stop_levels()
+        .chain(book.trailing_buy_stop_levels())
+        .map(|l| l.total_volume)
+        .sum();
+    let sell: u64 = book
+        .sell_stop_levels()
+        .chain(book.trailing_sell_stop_levels())
+        .map(|l| l.total_volume)
+        .sum();
+    (buy, sell)
+}
+
+#[test]
+fn test_01_automatic_matching_market_order_and_slippage() {
+    let mut market = setup_market();
+
+    for (id, price, qty) in [
+        (1, 10, 10),
+        (2, 10, 20),
+        (3, 10, 30),
+        (4, 20, 10),
+        (5, 20, 20),
+        (6, 20, 30),
+        (7, 30, 10),
+        (8, 30, 20),
+        (9, 30, 30),
+    ] {
+        market
+            .add_order(Order::buy_limit(id, 0, price, qty))
+            .unwrap();
+    }
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (9, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (180, 0));
+
+    for (id, price, qty) in [
+        (10, 40, 30),
+        (11, 40, 20),
+        (12, 40, 10),
+        (13, 50, 30),
+        (14, 50, 20),
+        (15, 50, 10),
+        (16, 60, 30),
+        (17, 60, 20),
+        (18, 60, 10),
+    ] {
+        market
+            .add_order(Order::sell_limit(id, 0, price, qty))
+            .unwrap();
+    }
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (9, 9));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (180, 180));
+
+    // 市价吃单（无滑点限制）
+    market.add_order(Order::sell_market(19, 0, 15)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (8, 9));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (165, 180));
+
+    // 市价带滑点保护
+    market
+        .add_order(Order::sell_market(20, 0, 100).with_slippage(0))
+        .unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (6, 9));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (120, 180));
+
+    market
+        .add_order(Order::buy_market(21, 0, 160).with_slippage(20))
+        .unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (6, 2));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (120, 20));
+
+    // 扫穿整本订单簿
+    market.add_order(Order::sell_market(22, 0, 1000)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (0, 2));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (0, 20));
+
+    market.add_order(Order::buy_market(23, 0, 1000)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (0, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (0, 0));
+}
+
+#[test]
+fn test_02_automatic_matching_limit_modify_and_replace() {
+    let mut market = setup_market();
+
+    for (id, price, qty) in [
+        (1, 10, 10),
+        (2, 10, 20),
+        (3, 10, 30),
+        (4, 20, 10),
+        (5, 20, 20),
+        (6, 20, 30),
+        (7, 30, 10),
+        (8, 30, 20),
+        (9, 30, 30),
+    ] {
+        market
+            .add_order(Order::buy_limit(id, 0, price, qty))
+            .unwrap();
+    }
+    for (id, price, qty) in [
+        (10, 40, 30),
+        (11, 40, 20),
+        (12, 40, 10),
+        (13, 50, 30),
+        (14, 50, 20),
+        (15, 50, 10),
+        (16, 60, 30),
+        (17, 60, 20),
+        (18, 60, 10),
+    ] {
+        market
+            .add_order(Order::sell_limit(id, 0, price, qty))
+            .unwrap();
+    }
+
+    market.add_order(Order::sell_limit(19, 0, 30, 5)).unwrap();
+    market.add_order(Order::sell_limit(20, 0, 30, 25)).unwrap();
+    market.add_order(Order::sell_limit(21, 0, 30, 15)).unwrap();
+    market.add_order(Order::sell_limit(22, 0, 30, 20)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (6, 10));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (120, 185));
+
+    // 跨多档吃单
+    market.add_order(Order::buy_limit(23, 0, 60, 105)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (6, 5));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (120, 80));
+
+    // 改价触发主动成交
+    market.modify_order(15, 20, 20).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (5, 4));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (100, 70));
+
+    // 换单触发主动成交并挂单剩余量
+    market.replace_order(2, 24, 70, 100).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (5, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (110, 0));
+}
+
+#[test]
+fn test_03_automatic_matching_ioc_limit_order() {
+    let mut market = setup_market();
+    market.add_order(Order::buy_limit(1, 0, 10, 10)).unwrap();
+    market.add_order(Order::buy_limit(2, 0, 20, 20)).unwrap();
+    market.add_order(Order::buy_limit(3, 0, 30, 30)).unwrap();
+
+    market
+        .add_order(Order::sell_limit(4, 0, 10, 100).with_tif(TimeInForce::Ioc))
+        .unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (0, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (0, 0));
+    assert_eq!(market.orders_count(), 0);
+}
+
+#[test]
+fn test_04_automatic_matching_fok_limit_order_filled() {
+    let mut market = setup_market();
+    market.add_order(Order::buy_limit(1, 0, 10, 10)).unwrap();
+    market.add_order(Order::buy_limit(2, 0, 20, 20)).unwrap();
+    market.add_order(Order::buy_limit(3, 0, 30, 30)).unwrap();
+
+    market
+        .add_order(Order::sell_limit(4, 0, 10, 40).with_tif(TimeInForce::Fok))
+        .unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (2, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (20, 0));
+}
+
+#[test]
+fn test_05_automatic_matching_fok_limit_order_killed() {
+    let mut market = setup_market();
+    market.add_order(Order::buy_limit(1, 0, 10, 10)).unwrap();
+    market.add_order(Order::buy_limit(2, 0, 20, 20)).unwrap();
+    market.add_order(Order::buy_limit(3, 0, 30, 30)).unwrap();
+
+    market
+        .add_order(Order::sell_limit(4, 0, 10, 100).with_tif(TimeInForce::Fok))
+        .unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (3, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (60, 0));
+}
+
+#[test]
+fn test_06_automatic_matching_aon_several_levels_full() {
+    let mut market = setup_market();
+    market
+        .add_order(Order::buy_limit(1, 0, 20, 30).with_tif(TimeInForce::Aon))
+        .unwrap();
+    market.add_order(Order::buy_limit(2, 0, 20, 10)).unwrap();
+    market
+        .add_order(Order::buy_limit(3, 0, 30, 30).with_tif(TimeInForce::Aon))
+        .unwrap();
+    market.add_order(Order::buy_limit(4, 0, 30, 10)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (4, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (80, 0));
+
+    market
+        .add_order(Order::sell_limit(5, 0, 20, 80).with_tif(TimeInForce::Aon))
+        .unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (0, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (0, 0));
+}
+
+#[test]
+fn test_07_automatic_matching_aon_several_levels_partial() {
+    let mut market = setup_market();
+    market
+        .add_order(Order::buy_limit(1, 0, 20, 30).with_tif(TimeInForce::Aon))
+        .unwrap();
+    market.add_order(Order::buy_limit(2, 0, 20, 10)).unwrap();
+    market
+        .add_order(Order::buy_limit(3, 0, 30, 30).with_tif(TimeInForce::Aon))
+        .unwrap();
+    market.add_order(Order::buy_limit(4, 0, 30, 10)).unwrap();
+
+    // 大额 AON 挂单交叉盘口但当前买盘仅 80，暂时保留
+    market
+        .add_order(Order::sell_limit(5, 0, 20, 100).with_tif(TimeInForce::Aon))
+        .unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (4, 1));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (80, 100));
+
+    // 新买单补足流动性至 100，触发链式全部撮合
+    market
+        .add_order(Order::buy_limit(6, 0, 20, 20).with_tif(TimeInForce::Aon))
+        .unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (0, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (0, 0));
+}
+
+#[test]
+fn test_08_automatic_matching_aon_complex() {
+    let mut market = setup_market();
+    market
+        .add_order(Order::buy_limit(1, 0, 10, 20).with_tif(TimeInForce::Aon))
+        .unwrap();
+    market
+        .add_order(Order::sell_limit(2, 0, 10, 10).with_tif(TimeInForce::Aon))
+        .unwrap();
+    market.add_order(Order::sell_limit(3, 0, 10, 5)).unwrap();
+    market
+        .add_order(Order::sell_limit(4, 0, 10, 15).with_tif(TimeInForce::Aon))
+        .unwrap();
+    market.add_order(Order::buy_limit(5, 0, 10, 5)).unwrap();
+    market
+        .add_order(Order::buy_limit(6, 0, 10, 20).with_tif(TimeInForce::Aon))
+        .unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (3, 3));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (45, 30));
+
+    market.add_order(Order::sell_limit(7, 0, 10, 15)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (0, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (0, 0));
+}
+
+#[test]
+fn test_09_automatic_matching_hidden_and_iceberg() {
+    let mut market = setup_market();
+    market
+        .add_order(Order::buy_limit(1, 0, 10, 10).with_max_visible_quantity(5))
+        .unwrap();
+    market
+        .add_order(Order::buy_limit(2, 0, 20, 20).with_max_visible_quantity(10))
+        .unwrap();
+    market
+        .add_order(Order::buy_limit(3, 0, 30, 30).with_max_visible_quantity(15))
+        .unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (3, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (60, 0));
+    assert_eq!(book_visible_volume(market.order_book(0).unwrap()), (30, 0));
+
+    market.add_order(Order::sell_market(4, 0, 55)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (1, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (5, 0));
+    assert_eq!(book_visible_volume(market.order_book(0).unwrap()), (5, 0));
+}
+
+#[test]
+fn test_10_automatic_matching_stop_order() {
+    let mut market = setup_market();
+    market.add_order(Order::buy_limit(1, 0, 10, 10)).unwrap();
+    market.add_order(Order::buy_limit(2, 0, 20, 20)).unwrap();
+    market.add_order(Order::buy_limit(3, 0, 30, 30)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (3, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (60, 0));
+    assert_eq!(book_stop_orders(market.order_book(0).unwrap()), (0, 0));
+
+    // 触发价 40 >= 最优买价 30，立即转为市价卖单扫空买盘
+    market.add_order(Order::sell_stop(4, 0, 40, 60)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (0, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (0, 0));
+    assert_eq!(book_stop_orders(market.order_book(0).unwrap()), (0, 0));
+
+    market.add_order(Order::sell_limit(5, 0, 30, 30)).unwrap();
+    market.add_order(Order::buy_stop(6, 0, 40, 40)).unwrap();
+    market.add_order(Order::sell_limit(7, 0, 60, 60)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (0, 2));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (0, 90));
+    assert_eq!(book_stop_orders(market.order_book(0).unwrap()), (1, 0));
+    assert_eq!(book_stop_volume(market.order_book(0).unwrap()), (40, 0));
+
+    // 买单吃光卖 30 后新卖一抬升至 60 (>=40)，激活买止损 6 并部分吃掉卖 60
+    market.add_order(Order::buy_limit(8, 0, 40, 40)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (1, 1));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (10, 20));
+    assert_eq!(book_stop_orders(market.order_book(0).unwrap()), (0, 0));
+    assert_eq!(book_stop_volume(market.order_book(0).unwrap()), (0, 0));
+}
+
+#[test]
+fn test_11_automatic_matching_stop_order_empty_market() {
+    let mut market = setup_market();
+
+    market.add_order(Order::sell_stop(1, 0, 10, 10)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (0, 0));
+    assert_eq!(book_stop_orders(market.order_book(0).unwrap()), (0, 0));
+
+    market.add_order(Order::buy_stop(2, 0, 20, 20)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (0, 0));
+    assert_eq!(book_stop_orders(market.order_book(0).unwrap()), (0, 0));
+}
+
+#[test]
+fn test_12_automatic_matching_stop_limit_order() {
+    let mut market = setup_market();
+    market.add_order(Order::buy_limit(1, 0, 10, 10)).unwrap();
+    market.add_order(Order::buy_limit(2, 0, 20, 20)).unwrap();
+    market.add_order(Order::buy_limit(3, 0, 30, 30)).unwrap();
+
+    market
+        .add_order(Order::sell_stop_limit(4, 0, 40, 20, 40))
+        .unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (2, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (20, 0));
+
+    market
+        .add_order(Order::sell_stop_limit(5, 0, 30, 10, 30))
+        .unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (0, 1));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (0, 10));
+
+    market
+        .add_order(Order::buy_stop_limit(6, 0, 20, 10, 10))
+        .unwrap();
+    market.add_order(Order::sell_limit(7, 0, 20, 20)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (0, 2));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (0, 30));
+    assert_eq!(book_stop_orders(market.order_book(0).unwrap()), (1, 0));
+    assert_eq!(book_stop_volume(market.order_book(0).unwrap()), (10, 0));
+
+    // 使用唯一订单 ID 8 吃单并触发止损限价单 6
+    market.add_order(Order::buy_limit(8, 0, 20, 30)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (1, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (10, 0));
+    assert_eq!(book_stop_orders(market.order_book(0).unwrap()), (0, 0));
+    assert_eq!(book_stop_volume(market.order_book(0).unwrap()), (0, 0));
+}
+
+#[test]
+fn test_13_automatic_matching_stop_limit_empty_market() {
+    let mut market = setup_market();
+
+    market
+        .add_order(Order::sell_stop_limit(1, 0, 10, 30, 30))
+        .unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (0, 1));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (0, 30));
+    market.delete_order(1).unwrap();
+
+    market
+        .add_order(Order::buy_stop_limit(2, 0, 30, 10, 10))
+        .unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (1, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (10, 0));
+    market.delete_order(2).unwrap();
+}
+
+#[test]
+fn test_14_automatic_matching_trailing_stop_order() {
+    let mut market = setup_market();
+
+    market.add_order(Order::buy_limit(1, 0, 100, 20)).unwrap();
+    market.add_order(Order::sell_limit(2, 0, 200, 20)).unwrap();
+    market.add_order(Order::sell_market(3, 0, 10)).unwrap();
+    market.add_order(Order::buy_market(4, 0, 10)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (1, 1));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (10, 10));
+
+    // 加入绝对追踪买止损与百分比追踪卖止损限价单
+    market
+        .add_order(Order::trailing_buy_stop(5, 0, 1000, 10, 10, 5))
+        .unwrap();
+    market
+        .add_order(Order::trailing_sell_stop_limit(
+            6, 0, 0, 10, 10, -1000, -500,
+        ))
+        .unwrap();
+    assert_eq!(market.order(5).unwrap().stop_price, 210);
+    assert_eq!(market.order(6).unwrap().stop_price, 90);
+    assert_eq!(market.order(6).unwrap().price, 100);
+    assert_eq!(book_stop_orders(market.order_book(0).unwrap()), (1, 1));
+    assert_eq!(book_stop_volume(market.order_book(0).unwrap()), (10, 10));
+
+    // 买一向上移动（步长未达 5% 不调价 -> 达标后同步上移止损价和限价）
+    market.modify_order(1, 103, 20).unwrap();
+    assert_eq!(market.order(6).unwrap().stop_price, 90);
+    assert_eq!(market.order(6).unwrap().price, 100);
+    market.modify_order(1, 120, 20).unwrap();
+    assert_eq!(market.order(6).unwrap().stop_price, 108);
+    assert_eq!(market.order(6).unwrap().price, 118);
+
+    // 卖一移动但 last_ask_price 仍为 200，追踪买止损维持 210
+    market.modify_order(2, 197, 20).unwrap();
+    assert_eq!(market.order(5).unwrap().stop_price, 210);
+    market.modify_order(2, 180, 20).unwrap();
+    assert_eq!(market.order(5).unwrap().stop_price, 210);
+
+    // 新成交刷新 last_ask_price 后，追踪买止损跟随下移
+    market.modify_order(2, 197, 20).unwrap();
+    market.add_order(Order::buy_market(7, 0, 10)).unwrap();
+    assert_eq!(market.order(5).unwrap().stop_price, 210);
+    market.modify_order(2, 180, 20).unwrap();
+    market.add_order(Order::buy_market(8, 0, 10)).unwrap();
+    assert_eq!(market.order(5).unwrap().stop_price, 190);
+}
+
+#[test]
+fn test_15_in_flight_mitigation() {
+    let mut market = setup_market();
+
+    market.add_order(Order::buy_limit(1, 0, 10, 100)).unwrap();
+    market.add_order(Order::sell_limit(2, 0, 20, 100)).unwrap();
+    market.add_order(Order::sell_limit(3, 0, 10, 20)).unwrap();
+    market.add_order(Order::buy_limit(4, 0, 20, 20)).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (1, 1));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (80, 80));
+
+    // 已各成交 20，将买单总量改至 150 -> 剩余 130；卖单总量改至 50 -> 剩余 30
+    market.mitigate_order(1, 10, 150).unwrap();
+    market.mitigate_order(2, 20, 50).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (1, 1));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (130, 30));
+
+    // 目标总量 <= 已成交量 20，剩余委托全部撤销
+    market.mitigate_order(1, 10, 20).unwrap();
+    market.mitigate_order(2, 20, 10).unwrap();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (0, 0));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (0, 0));
+}
+
+#[test]
+fn test_16_manual_matching() {
+    let mut market = MarketManager::new();
+    let sym = Symbol::new(0, "TEST");
+    market.add_symbol(sym).unwrap();
+    market.add_order_book(sym).unwrap();
+
+    for (id, price, qty) in [
+        (1, 10, 10),
+        (2, 10, 20),
+        (3, 10, 30),
+        (4, 20, 10),
+        (5, 20, 20),
+        (6, 20, 30),
+        (7, 30, 10),
+        (8, 30, 20),
+        (9, 30, 30),
+    ] {
+        market
+            .add_order(Order::buy_limit(id, 0, price, qty))
+            .unwrap();
+    }
+    for (id, price, qty) in [
+        (10, 10, 30),
+        (11, 10, 20),
+        (12, 10, 10),
+        (13, 20, 30),
+        (14, 20, 25),
+        (15, 20, 10),
+        (16, 30, 30),
+        (17, 30, 20),
+        (18, 30, 10),
+    ] {
+        market
+            .add_order(Order::sell_limit(id, 0, price, qty))
+            .unwrap();
+    }
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (9, 9));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (180, 185));
+
+    market.match_all();
+    assert_eq!(book_orders(market.order_book(0).unwrap()), (3, 4));
+    assert_eq!(book_volume(market.order_book(0).unwrap()), (60, 65));
+}
+
+#[test]
+fn test_lifecycle_errors_and_execution_replay() {
+    #[derive(Default)]
+    struct FailTracker {
+        failed_ops: Vec<(&'static str, ErrorCode)>,
+        executions: Vec<(u64, u64, u64)>,
+    }
+
+    impl MarketHandler for FailTracker {
+        fn on_add_order_failed(&mut self, _order: &Order, error: ErrorCode) {
+            self.failed_ops.push(("add", error));
+        }
+        fn on_reduce_order_failed(&mut self, _id: u64, _qty: u64, error: ErrorCode) {
+            self.failed_ops.push(("reduce", error));
+        }
+        fn on_modify_order_failed(&mut self, _id: u64, _p: u64, _q: u64, error: ErrorCode) {
+            self.failed_ops.push(("modify", error));
+        }
+        fn on_replace_order_failed(
+            &mut self,
+            _id: u64,
+            _new_id: u64,
+            _p: u64,
+            _q: u64,
+            error: ErrorCode,
+        ) {
+            self.failed_ops.push(("replace", error));
+        }
+        fn on_delete_order_failed(&mut self, _id: u64, error: ErrorCode) {
+            self.failed_ops.push(("delete", error));
+        }
+        fn on_execute_order(&mut self, order: &Order, price: u64, quantity: u64) {
+            self.executions.push((order.id, price, quantity));
+        }
+    }
+
+    let mut market = MarketManager::with_handler(FailTracker::default()).with_matching(true);
+    let sym = Symbol::new(0, "BTCUSDT");
+    assert_eq!(market.add_order_book(sym), Err(ErrorCode::SymbolNotFound));
+    market.add_symbol(sym).unwrap();
+    assert_eq!(market.add_symbol(sym), Err(ErrorCode::SymbolDuplicate));
+    market.add_order_book(sym).unwrap();
+    assert_eq!(
+        market.add_order_book(sym),
+        Err(ErrorCode::OrderBookDuplicate)
+    );
+
+    market.add_order(Order::buy_limit(1, 0, 100, 10)).unwrap();
+    assert_eq!(
+        market.add_order(Order::buy_limit(1, 0, 100, 5)),
+        Err(ErrorCode::OrderDuplicate)
+    );
+    assert_eq!(
+        market.add_order(Order::buy_limit(2, 99, 100, 5)),
+        Err(ErrorCode::OrderBookNotFound)
+    );
+    assert_eq!(
+        market.reduce_order(1, 0),
+        Err(ErrorCode::OrderQuantityInvalid)
+    );
+    assert_eq!(market.reduce_order(999, 5), Err(ErrorCode::OrderNotFound));
+    assert_eq!(
+        market.modify_order(0, 100, 5),
+        Err(ErrorCode::OrderIdInvalid)
+    );
+    assert_eq!(market.replace_order(1, 1, 105, 8), Ok(()));
+    market.add_order(Order::sell_limit(2, 0, 120, 10)).unwrap();
+    // replace_order 目标新 ID 冲突时必须提前报错且不销毁原订单
+    assert_eq!(
+        market.replace_order(1, 2, 105, 8),
+        Err(ErrorCode::OrderDuplicate)
+    );
+    assert_eq!(market.order(1).unwrap().price, 105);
+
+    // 外部成交回报回放
+    market.execute_order(1, 3).unwrap();
+    assert_eq!(market.order(1).unwrap().leaves_quantity, 5);
+    market.execute_order_at(1, 106, 5).unwrap();
+    assert!(market.order(1).is_none());
+
+    assert_eq!(market.delete_order(1), Err(ErrorCode::OrderNotFound));
+
+    assert_eq!(market.handler().executions, vec![(1, 105, 3), (1, 106, 5)]);
+    assert_eq!(
+        market.handler().failed_ops,
+        vec![
+            ("add", ErrorCode::OrderDuplicate),
+            ("add", ErrorCode::OrderBookNotFound),
+            ("reduce", ErrorCode::OrderQuantityInvalid),
+            ("reduce", ErrorCode::OrderNotFound),
+            ("modify", ErrorCode::OrderIdInvalid),
+            ("replace", ErrorCode::OrderDuplicate),
+            ("delete", ErrorCode::OrderNotFound),
+        ]
+    );
+}

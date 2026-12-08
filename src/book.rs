@@ -623,14 +623,30 @@ impl OrderBook {
 
     #[inline]
     pub(crate) fn market_price_bid(&self) -> Price {
-        let best = self.best_bid.map_or(0, |(p, _)| p);
-        self.matching_bid_price.max(best)
+        match self.best_bid {
+            Some((best, _)) => {
+                if self.matching_bid_price != 0 {
+                    self.matching_bid_price.min(best)
+                } else {
+                    best
+                }
+            }
+            None => self.matching_bid_price,
+        }
     }
 
     #[inline]
     pub(crate) fn market_price_ask(&self) -> Price {
-        let best = self.best_ask.map_or(u64::MAX, |(p, _)| p);
-        self.matching_ask_price.min(best)
+        match self.best_ask {
+            Some((best, _)) => {
+                if self.matching_ask_price != u64::MAX {
+                    self.matching_ask_price.max(best)
+                } else {
+                    best
+                }
+            }
+            None => self.matching_ask_price,
+        }
     }
 
     #[inline]
@@ -843,9 +859,9 @@ mod tests {
         assert_eq!(book.market_price_bid(), 100);
         assert_eq!(book.market_price_ask(), 200);
         book.update_last_price(&Order::buy_market(7, 0, 1), 205);
-        book.update_matching_price(&Order::buy_market(7, 0, 1), 205);
+        book.update_matching_price(&Order::buy_market(7, 0, 1), 80);
         assert_eq!(book.last_bid_price(), Some(205));
-        assert_eq!(book.market_price_bid(), 205);
+        assert_eq!(book.market_price_bid(), 80);
         book.reset_matching_price();
         assert_eq!(book.market_price_bid(), 100);
     }
