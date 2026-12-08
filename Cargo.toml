@@ -1,0 +1,12 @@
+[package]
+name = "matchcore"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+description = "高性能单线程订单簿与撮合引擎核心库"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
