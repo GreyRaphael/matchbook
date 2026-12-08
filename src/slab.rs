@@ -34,12 +34,14 @@ impl<T> Slab<T> {
     }
 
     /// 返回当前已占用的元素个数。
+    #[cfg(test)]
     #[inline]
     pub(crate) fn len(&self) -> usize {
         self.len
     }
 
     /// 对象池是否为空。
+    #[cfg(test)]
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.len == 0
@@ -86,6 +88,7 @@ impl<T> Slab<T> {
     }
 
     /// 按索引读取只读引用。
+    #[cfg(test)]
     #[inline]
     pub(crate) fn get(&self, idx: u32) -> Option<&T> {
         match self.entries.get(idx as usize) {
@@ -95,6 +98,7 @@ impl<T> Slab<T> {
     }
 
     /// 按索引读取可变引用。
+    #[cfg(test)]
     #[inline]
     pub(crate) fn get_mut(&mut self, idx: u32) -> Option<&mut T> {
         match self.entries.get_mut(idx as usize) {
