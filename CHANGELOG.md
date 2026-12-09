@@ -2,6 +2,15 @@
 
 本项目遵循 [语义化版本规范（Semantic Versioning）](https://semver.org/lang/zh-CN/)。
 
+## [0.1.1] - 2026-12-09
+
+### 问题修复
+- **修复 `match_book` 手动撮合 FIFO 跳单**：撮合双边挂单时仅推进已完全消耗一侧的队列索引，保证同价位严格时间优先（FIFO）。
+- **修复 FOK / AON 及无滑点市价 FOK 成交价**：新进 FOK / AON 订单改为按对手盘各挂单档位实际价格逐笔成交并同步刷新市场成交价，消除无滑点市价 FOK 出现 `u64::MAX` / `0` 成交价的问题。
+- **统一全成交删单回调状态并限制非限价单改单**：全成交摘单统一通过减量路径完成，确保 `on_delete_order` 回调中 `leaves_quantity == 0`；对非限价单调用 `modify_order` / `mitigate_order` 时返回 `ErrorCode::OrderTypeInvalid`。
+- **优化删簿清理性能与删标的级联语义**：`delete_order_book` 改为直接遍历该订单簿 6 组档位树实现零分配 O(该标的档位数 + 挂单数) 清理并补发 `on_delete_order` 回调；`delete_symbol` 自动级联清理关联订单簿。
+- **加固 `FastHasher::write_u64` 哈希混入**：通过 `fmix64(self.state ^ i)` 保留前序哈希状态，在保持单 `u64` 键零开销等价的同时防止复合键覆写碰撞。
+
 ## [0.1.0] - 2026-12-08
 
 ### 新增特性
