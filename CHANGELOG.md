@@ -2,6 +2,11 @@
 
 本项目遵循 [语义化版本规范（Semantic Versioning）](https://semver.org/lang/zh-CN/)。
 
+## [0.1.2] - 2026-12-09
+
+### 变更
+- **项目更名为 `matchbook`**：因 `matchcore` 在 crates.io 上已被占用，包名、库名、文档与示例中的引用统一更名为 `matchbook`，公开 API 与行为无变化；`use matchcore::...` 需改为 `use matchbook::...`。
+
 ## [0.1.1] - 2026-12-09
 
 ### 问题修复
