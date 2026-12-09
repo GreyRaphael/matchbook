@@ -1386,24 +1386,9 @@ fn match_order<H: MarketHandler>(
                 return;
             }
 
-            execute_matching_chain(
-                handler,
-                state,
-                sym_idx,
-                opp_kind,
-                lvl_idx,
-                order.price,
-                chain,
+            execute_matching_chain_against_incoming(
+                handler, state, sym_idx, opp_kind, lvl_idx, order,
             );
-
-            handler.on_execute_order(order, order.price, order.leaves_quantity);
-            {
-                let book = state.order_books[sym_idx].as_mut().unwrap();
-                book.update_last_price(order, order.price);
-                book.update_matching_price(order, order.price);
-            }
-            order.executed_quantity += order.leaves_quantity;
-            order.leaves_quantity = 0;
             return;
         }
 
@@ -1820,6 +1805,70 @@ fn calculate_matching_chain_crossed(
     }
 
     0
+}
+
+fn execute_matching_chain_against_incoming<H: MarketHandler>(
+    handler: &mut H,
+    state: &mut EngineState,
+    sym_idx: usize,
+    kind: BookTreeKind,
+    start_lvl_idx: u32,
+    incoming: &mut Order,
+) {
+    let mut lvl_opt = Some(start_lvl_idx);
+
+    while incoming.leaves_quantity > 0
+        && let Some(lvl_idx) = lvl_opt
+    {
+        let (lvl_price, next_lvl_opt, mut executing_idx) = {
+            let book = state.order_books[sym_idx].as_ref().unwrap();
+            let lvl = &book.level_pool[lvl_idx];
+            (
+                lvl.level.price,
+                book.next_level_idx(kind, lvl.level.price),
+                lvl.head,
+            )
+        };
+
+        while incoming.leaves_quantity > 0 && executing_idx != NONE {
+            let (next_idx, exec_order) = {
+                let n = &state.order_pool[executing_idx];
+                (n.next, n.order)
+            };
+
+            let qty = if exec_order.is_aon() {
+                exec_order.leaves_quantity
+            } else {
+                exec_order.leaves_quantity.min(incoming.leaves_quantity)
+            };
+
+            handler.on_execute_order(&exec_order, lvl_price, qty);
+            {
+                let book = state.order_books[sym_idx].as_mut().unwrap();
+                book.update_last_price(&exec_order, lvl_price);
+                book.update_matching_price(&exec_order, lvl_price);
+            }
+            state.order_pool[executing_idx].order.executed_quantity += qty;
+            if exec_order.is_aon() {
+                let _ = delete_order_internal(handler, state, exec_order.id, true);
+            } else {
+                let _ = reduce_order_internal(handler, state, exec_order.id, qty, true);
+            }
+
+            handler.on_execute_order(incoming, lvl_price, qty);
+            {
+                let book = state.order_books[sym_idx].as_mut().unwrap();
+                book.update_last_price(incoming, lvl_price);
+                book.update_matching_price(incoming, lvl_price);
+            }
+            incoming.executed_quantity += qty;
+            incoming.leaves_quantity -= qty;
+
+            executing_idx = next_idx;
+        }
+
+        lvl_opt = next_lvl_opt;
+    }
 }
 
 fn execute_matching_chain<H: MarketHandler>(

@@ -582,6 +582,73 @@ fn test_manual_matching_preserves_strict_fifo_priority() {
 }
 
 #[test]
+fn test_fok_and_aon_execute_at_resting_level_prices_including_market_fok() {
+    #[derive(Default)]
+    struct ExecTracker {
+        executions: Vec<(u64, u64, u64)>,
+    }
+
+    impl MarketHandler for ExecTracker {
+        fn on_execute_order(&mut self, order: &Order, price: u64, quantity: u64) {
+            self.executions.push((order.id, price, quantity));
+        }
+    }
+
+    let mut market = MarketManager::with_handler(ExecTracker::default()).with_matching(true);
+    let sym = Symbol::new(0, "FOK");
+    market.add_symbol(sym).unwrap();
+    market.add_order_book(sym).unwrap();
+
+    // 1. 无滑点市价买单 FOK 跨两档成交：必须按对手盘挂单价 80、90 成交，绝不能出现 u64::MAX
+    market.add_order(Order::sell_limit(1, 0, 80, 30)).unwrap();
+    market.add_order(Order::sell_limit(2, 0, 90, 40)).unwrap();
+    market
+        .add_order(Order::buy_market(3, 0, 50).with_tif(TimeInForce::Fok))
+        .unwrap();
+
+    assert_eq!(
+        market.handler().executions,
+        vec![(1, 80, 30), (3, 80, 30), (2, 90, 20), (3, 90, 20)]
+    );
+    let book = market.order_book(0).unwrap();
+    assert_eq!(book.last_bid_price(), Some(90));
+    assert_eq!(book.last_ask_price(), Some(90));
+    assert_eq!(book.best_ask().unwrap().total_volume, 20);
+
+    // 2. 无滑点市价卖单 FOK 跨两档成交：必须按对手盘挂单价 70、60 成交，绝不能出现 0
+    market.handler_mut().executions.clear();
+    market.add_order(Order::buy_limit(4, 0, 70, 15)).unwrap();
+    market.add_order(Order::buy_limit(5, 0, 60, 25)).unwrap();
+    market
+        .add_order(Order::sell_market(6, 0, 30).with_tif(TimeInForce::Fok))
+        .unwrap();
+
+    assert_eq!(
+        market.handler().executions,
+        vec![(4, 70, 15), (6, 70, 15), (5, 60, 15), (6, 60, 15)]
+    );
+    let book = market.order_book(0).unwrap();
+    assert_eq!(book.last_bid_price(), Some(60));
+    assert_eq!(book.last_ask_price(), Some(60));
+    assert_eq!(book.best_bid().unwrap().total_volume, 10);
+
+    // 3. 跨多档限价 FOK/AON 吃单按各档挂单价享受价格改善
+    market.handler_mut().executions.clear();
+    market
+        .add_order(Order::sell_limit(7, 0, 100, 30).with_tif(TimeInForce::Aon))
+        .unwrap();
+    // 卖盘当前为：90(20) + 100(30 AON)，用限价 120 的 FOK 买 50
+    market
+        .add_order(Order::buy_limit(8, 0, 120, 50).with_tif(TimeInForce::Fok))
+        .unwrap();
+    assert_eq!(
+        market.handler().executions,
+        vec![(2, 90, 20), (8, 90, 20), (7, 100, 30), (8, 100, 30)]
+    );
+    assert!(market.order_book(0).unwrap().best_ask().is_none());
+}
+
+#[test]
 fn test_lifecycle_errors_and_execution_replay() {
     #[derive(Default)]
     struct FailTracker {
