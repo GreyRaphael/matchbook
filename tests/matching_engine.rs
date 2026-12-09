@@ -734,6 +734,84 @@ fn test_full_fill_delete_callback_consistency_and_modify_type_guard() {
 }
 
 #[test]
+fn test_delete_order_book_and_delete_symbol_cascade_cleanup_and_callbacks() {
+    #[derive(Debug, PartialEq, Eq)]
+    enum Deleted {
+        Order(u64),
+        Book(u32),
+        Symbol(u32),
+    }
+
+    #[derive(Default)]
+    struct TeardownTracker {
+        events: Vec<Deleted>,
+    }
+
+    impl MarketHandler for TeardownTracker {
+        fn on_delete_order(&mut self, order: &Order) {
+            self.events.push(Deleted::Order(order.id));
+        }
+        fn on_delete_order_book(&mut self, book: &OrderBook) {
+            self.events.push(Deleted::Book(book.symbol().id));
+        }
+        fn on_delete_symbol(&mut self, symbol: &Symbol) {
+            self.events.push(Deleted::Symbol(symbol.id));
+        }
+    }
+
+    let mut market = MarketManager::with_handler(TeardownTracker::default()).with_matching(true);
+    let sym0 = Symbol::new(0, "BTCUSDT");
+    let sym1 = Symbol::new(1, "ETHUSDT");
+    market.add_symbol(sym0).unwrap();
+    market.add_order_book(sym0).unwrap();
+    market.add_symbol(sym1).unwrap();
+    market.add_order_book(sym1).unwrap();
+
+    // 在标的 0 挂入限价单、止损单、追踪止损单，在标的 1 挂入一笔对照订单
+    market.add_order(Order::buy_limit(1, 0, 100, 10)).unwrap();
+    market.add_order(Order::sell_limit(2, 0, 120, 10)).unwrap();
+    market.add_order(Order::buy_stop(3, 0, 150, 5)).unwrap();
+    market
+        .add_order(Order::trailing_sell_stop(4, 0, 80, 5, 10, 5))
+        .unwrap();
+    market.add_order(Order::buy_limit(100, 1, 200, 10)).unwrap();
+    assert_eq!(market.orders_count(), 5);
+
+    // 1. 删除标的 0 的订单簿：应清理 1..=4 并触发 on_delete_order 后触发 on_delete_order_book，且不影响标的 1
+    market.delete_order_book(0).unwrap();
+    assert_eq!(market.orders_count(), 1);
+    assert!(market.order(1).is_none());
+    assert!(market.order(2).is_none());
+    assert!(market.order(3).is_none());
+    assert!(market.order(4).is_none());
+    assert!(market.order(100).is_some());
+    assert_eq!(market.handler().events.len(), 5);
+    assert_eq!(market.handler().events.last(), Some(&Deleted::Book(0)));
+    for id in [1, 2, 3, 4] {
+        assert!(market.handler().events.contains(&Deleted::Order(id)));
+    }
+
+    // 先删簿再删标的：按标准顺序仅触发 on_delete_symbol
+    market.handler_mut().events.clear();
+    market.delete_symbol(0).unwrap();
+    assert_eq!(market.handler().events, vec![Deleted::Symbol(0)]);
+
+    // 2. 直接删除仍有关联订单簿的标的 1：级联删单 -> 删簿 -> 删标的
+    market.handler_mut().events.clear();
+    market.delete_symbol(1).unwrap();
+    assert_eq!(market.orders_count(), 0);
+    assert!(market.order_book(1).is_none());
+    assert!(market.symbol(1).is_none());
+    assert_eq!(
+        market.handler().events,
+        vec![Deleted::Order(100), Deleted::Book(1), Deleted::Symbol(1)]
+    );
+
+    // 删除不存在的标的返回 SymbolNotFound
+    assert_eq!(market.delete_symbol(1), Err(ErrorCode::SymbolNotFound));
+}
+
+#[test]
 fn test_lifecycle_errors_and_execution_replay() {
     #[derive(Default)]
     struct FailTracker {

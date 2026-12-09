@@ -211,16 +211,19 @@ impl<H: MarketHandler> MarketManager<H> {
         Ok(())
     }
 
-    /// 删除指定交易标的。
+    /// 删除指定交易标的；若该标的仍存在关联订单簿，会先级联删除订单簿及其残留挂单。
     ///
     /// # Errors
     /// 当标的未注册时返回 [`ErrorCode::SymbolNotFound`]。
     pub fn delete_symbol(&mut self, id: SymbolId) -> Result<(), ErrorCode> {
         let idx = id as usize;
-        let symbol = match self.state.symbols.get_mut(idx) {
-            Some(slot @ Some(_)) => slot.take().unwrap(),
-            _ => return Err(ErrorCode::SymbolNotFound),
-        };
+        if self.state.symbols.get(idx).and_then(|s| s.as_ref()).is_none() {
+            return Err(ErrorCode::SymbolNotFound);
+        }
+        if book_exists(&self.state, idx) {
+            self.delete_order_book(id)?;
+        }
+        let symbol = self.state.symbols[idx].take().unwrap();
         self.handler.on_delete_symbol(&symbol);
         Ok(())
     }
@@ -250,7 +253,7 @@ impl<H: MarketHandler> MarketManager<H> {
         Ok(())
     }
 
-    /// 删除指定标的的订单簿，并清理其中残留挂单索引避免悬挂引用。
+    /// 删除指定标的的订单簿，按该簿挂单链表 O(该簿挂单数) 清理残留挂单并通知 `on_delete_order`。
     ///
     /// # Errors
     /// 当对应订单簿不存在时返回 [`ErrorCode::OrderBookNotFound`]。
@@ -260,19 +263,19 @@ impl<H: MarketHandler> MarketManager<H> {
             Some(slot @ Some(_)) => slot.take().unwrap(),
             _ => return Err(ErrorCode::OrderBookNotFound),
         };
-        self.handler.on_delete_order_book(&book);
 
-        // 释放仍属于该订单簿的所有订单节点（从 level_pool 枚举或按 symbol_id 清理）
-        let mut stale_ids = Vec::new();
-        for (&order_id, &order_idx) in &self.state.orders {
-            if self.state.order_pool[order_idx].order.symbol_id == id {
-                stale_ids.push((order_id, order_idx));
+        // 直接遍历当前订单簿 6 组档位树中的挂单链表：零临时堆分配，严格 O(该标的档位数 + 挂单数)
+        book.for_each_level_head(|mut ord_idx| {
+            while ord_idx != NONE {
+                let next_idx = self.state.order_pool[ord_idx].next;
+                let order = self.state.order_pool.remove(ord_idx).order;
+                self.state.orders.remove(&order.id);
+                self.handler.on_delete_order(&order);
+                ord_idx = next_idx;
             }
-        }
-        for (order_id, order_idx) in stale_ids {
-            self.state.orders.remove(&order_id);
-            self.state.order_pool.remove(order_idx);
-        }
+        });
+
+        self.handler.on_delete_order_book(&book);
         Ok(())
     }
 

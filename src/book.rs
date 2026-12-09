@@ -619,6 +619,22 @@ impl OrderBook {
         }
     }
 
+    /// 遍历当前订单簿全部 6 组档位树的每个档位队头索引（严格 O(档位数)，零堆分配）。
+    pub(crate) fn for_each_level_head(&self, mut f: impl FnMut(u32)) {
+        for tree in [
+            &self.bids,
+            &self.asks,
+            &self.buy_stop,
+            &self.sell_stop,
+            &self.trailing_buy_stop,
+            &self.trailing_sell_stop,
+        ] {
+            for &level_idx in tree.values() {
+                f(self.level_pool[level_idx].head);
+            }
+        }
+    }
+
     // ---- 市场价格与止损基准价格维护 ----
 
     #[inline]
