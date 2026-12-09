@@ -33,7 +33,8 @@ impl Hasher for FastHasher {
 
     #[inline]
     fn write_u64(&mut self, i: u64) {
-        self.state = fmix64(i);
+        // 单 u64 键初始 state=0 时等价于 fmix64(i) 零额外开销；复合键时保留前序状态避免覆写碰撞
+        self.state = fmix64(self.state ^ i);
     }
 
     #[inline]
@@ -47,7 +48,8 @@ pub(crate) type FastHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>
 
 #[cfg(test)]
 mod tests {
-    use super::FastHashMap;
+    use super::{FastHashMap, FastHasher, fmix64};
+    use std::hash::Hasher;
 
     #[test]
     fn fast_hashmap_basic_ops() {
@@ -58,5 +60,27 @@ mod tests {
         assert_eq!(map.get(&42), Some(&420));
         assert_eq!(map.remove(&42), Some(420));
         assert_eq!(map.get(&42), None);
+    }
+
+    #[test]
+    fn fast_hasher_preserves_single_u64_and_mixes_composite_keys() {
+        let mut h_single = FastHasher::default();
+        h_single.write_u64(12345);
+        assert_eq!(h_single.finish(), fmix64(12345));
+
+        let mut h_ab = FastHasher::default();
+        h_ab.write_u64(1);
+        h_ab.write_u64(2);
+
+        let mut h_cb = FastHasher::default();
+        h_cb.write_u64(999);
+        h_cb.write_u64(2);
+
+        let mut h_ba = FastHasher::default();
+        h_ba.write_u64(2);
+        h_ba.write_u64(1);
+
+        assert_ne!(h_ab.finish(), h_cb.finish());
+        assert_ne!(h_ab.finish(), h_ba.finish());
     }
 }
