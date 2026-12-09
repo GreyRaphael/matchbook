@@ -649,6 +649,91 @@ fn test_fok_and_aon_execute_at_resting_level_prices_including_market_fok() {
 }
 
 #[test]
+fn test_full_fill_delete_callback_consistency_and_modify_type_guard() {
+    #[derive(Default)]
+    struct LifecycleTracker {
+        deleted: Vec<(u64, u64, u64)>, // (id, executed_quantity, leaves_quantity)
+        modify_failed: Vec<(u64, ErrorCode)>,
+    }
+
+    impl MarketHandler for LifecycleTracker {
+        fn on_delete_order(&mut self, order: &Order) {
+            self.deleted
+                .push((order.id, order.executed_quantity, order.leaves_quantity));
+        }
+
+        fn on_modify_order_failed(&mut self, id: u64, _p: u64, _q: u64, error: ErrorCode) {
+            self.modify_failed.push((id, error));
+        }
+    }
+
+    // 1. 手动撮合 match_book 全成交时，on_delete_order 的 leaves_quantity 必须为 0
+    let mut market = MarketManager::with_handler(LifecycleTracker::default());
+    let sym = Symbol::new(0, "CONSIST");
+    market.add_symbol(sym).unwrap();
+    market.add_order_book(sym).unwrap();
+
+    market.add_order(Order::buy_limit(1, 0, 100, 10)).unwrap();
+    market.add_order(Order::sell_limit(2, 0, 100, 25)).unwrap();
+    market.match_all();
+    assert_eq!(market.handler().deleted, vec![(1, 10, 0)]);
+
+    // 2. AON 链式全成交（交叉盘口与 FOK 吃单）时，on_delete_order 的 leaves_quantity 也必须为 0
+    market.handler_mut().deleted.clear();
+    market.enable_matching();
+    market.delete_order(2).unwrap();
+    market.handler_mut().deleted.clear();
+
+    market
+        .add_order(Order::buy_limit(10, 0, 100, 20).with_tif(TimeInForce::Aon))
+        .unwrap();
+    market
+        .add_order(Order::sell_limit(11, 0, 100, 20).with_tif(TimeInForce::Fok))
+        .unwrap();
+    assert_eq!(market.handler().deleted, vec![(10, 20, 0), (11, 20, 0)]);
+
+    market.handler_mut().deleted.clear();
+    market
+        .add_order(Order::buy_limit(20, 0, 100, 30).with_tif(TimeInForce::Aon))
+        .unwrap();
+    market
+        .add_order(Order::sell_limit(21, 0, 100, 10).with_tif(TimeInForce::Aon))
+        .unwrap();
+    market.add_order(Order::sell_limit(22, 0, 100, 20)).unwrap();
+    assert!(market.handler().deleted.contains(&(20, 30, 0)));
+    assert!(market.handler().deleted.contains(&(21, 10, 0)));
+    assert!(market.handler().deleted.contains(&(22, 20, 0)));
+
+    // 3. modify_order / mitigate_order 对非限价单（如止损单、止损限价单）返回 OrderTypeInvalid
+    market.add_order(Order::sell_limit(30, 0, 100, 10)).unwrap();
+    market.add_order(Order::buy_stop(31, 0, 120, 10)).unwrap();
+    market
+        .add_order(Order::buy_stop_limit(32, 0, 125, 130, 10))
+        .unwrap();
+
+    assert_eq!(
+        market.modify_order(31, 121, 15),
+        Err(ErrorCode::OrderTypeInvalid)
+    );
+    assert_eq!(
+        market.mitigate_order(32, 131, 15),
+        Err(ErrorCode::OrderTypeInvalid)
+    );
+    // 止损单状态未被破坏
+    assert_eq!(market.order(31).unwrap().price, 0);
+    assert_eq!(market.order(31).unwrap().stop_price, 120);
+    assert_eq!(market.order(32).unwrap().price, 130);
+    assert_eq!(market.order(32).unwrap().stop_price, 125);
+    assert_eq!(
+        market.handler().modify_failed,
+        vec![
+            (31, ErrorCode::OrderTypeInvalid),
+            (32, ErrorCode::OrderTypeInvalid),
+        ]
+    );
+}
+
+#[test]
 fn test_lifecycle_errors_and_execution_replay() {
     #[derive(Default)]
     struct FailTracker {

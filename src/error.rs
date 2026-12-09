@@ -23,7 +23,7 @@ pub enum ErrorCode {
     OrderNotFound,
     /// 订单编号无效（例如等于 0，或双边报价中买卖单 ID 相同）。
     OrderIdInvalid,
-    /// 订单类型不支持当前操作（例如对非限价单执行 `replace_order`）。
+    /// 订单类型不支持当前操作（例如对非限价单执行 `modify_order`、`mitigate_order` 或 `replace_order`）。
     OrderTypeInvalid,
     /// 订单参数非法（如滑点/TIF/冰山参数冲突，或双边报价买价大于等于卖价）。
     OrderParameterInvalid,

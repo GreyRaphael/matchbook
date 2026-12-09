@@ -330,10 +330,12 @@ impl<H: MarketHandler> MarketManager<H> {
         res
     }
 
-    /// 修改活跃订单的价格与委托量（改单会失去原有价格时间优先顺序，重新挂入目标档位队尾）。
+    /// 修改活跃限价单的价格与委托量（改单会失去原有价格时间优先顺序，重新挂入目标档位队尾）。
+    ///
+    /// 仅支持限价单（`OrderType::Limit`）。
     ///
     /// # Errors
-    /// 当参数非法、订单不存在或订单簿不存在时返回对应 [`ErrorCode`] 并触发失败回调。
+    /// 当参数非法、订单不存在、订单非限价单或订单簿不存在时返回对应 [`ErrorCode`] 并触发失败回调。
     pub fn modify_order(
         &mut self,
         id: OrderId,
@@ -356,13 +358,14 @@ impl<H: MarketHandler> MarketManager<H> {
         res
     }
 
-    /// 使用 In-Flight Mitigation（IFM）方式修改订单价格与目标总量。
+    /// 使用 In-Flight Mitigation（IFM）方式修改活跃限价单的价格与目标总量。
     ///
-    /// 若 `new_quantity > order.executed_quantity`，新剩余量为 `new_quantity - executed_quantity`；
-    /// 否则视为目标总量已被在途成交满足，剩余委托直接撤销，避免超额成交风险。
+    /// 仅支持限价单（`OrderType::Limit`）。若 `new_quantity > order.executed_quantity`，
+    /// 新剩余量为 `new_quantity - executed_quantity`；否则视为目标总量已被在途成交满足，
+    /// 剩余委托直接撤销，避免超额成交风险。
     ///
     /// # Errors
-    /// 当参数非法、订单不存在或订单簿不存在时返回对应 [`ErrorCode`] 并触发失败回调。
+    /// 当参数非法、订单不存在、订单非限价单或订单簿不存在时返回对应 [`ErrorCode`] 并触发失败回调。
     pub fn mitigate_order(
         &mut self,
         id: OrderId,
@@ -829,7 +832,11 @@ fn reduce_order_internal<H: MarketHandler>(
     let Some(&order_idx) = state.orders.get(&id) else {
         return Err(ErrorCode::OrderNotFound);
     };
-    let sym_idx = state.order_pool[order_idx].order.symbol_id as usize;
+    let existing = state.order_pool[order_idx].order;
+    if !existing.is_limit() {
+        return Err(ErrorCode::OrderTypeInvalid);
+    }
+    let sym_idx = existing.symbol_id as usize;
     if !book_exists(state, sym_idx) {
         return Err(ErrorCode::OrderBookNotFound);
     }
@@ -899,7 +906,11 @@ fn modify_order_internal<H: MarketHandler>(
     let Some(&order_idx) = state.orders.get(&id) else {
         return Err(ErrorCode::OrderNotFound);
     };
-    let sym_idx = state.order_pool[order_idx].order.symbol_id as usize;
+    let existing = state.order_pool[order_idx].order;
+    if !existing.is_limit() {
+        return Err(ErrorCode::OrderTypeInvalid);
+    }
+    let sym_idx = existing.symbol_id as usize;
     if !book_exists(state, sym_idx) {
         return Err(ErrorCode::OrderBookNotFound);
     }
@@ -1230,7 +1241,7 @@ fn match_book<H: MarketHandler>(handler: &mut H, state: &mut EngineState, sym_id
                     book.update_matching_price(&exec_order, price);
                 }
                 state.order_pool[exec_idx].order.executed_quantity += qty;
-                let _ = delete_order_internal(handler, state, exec_order.id, true);
+                let _ = reduce_order_internal(handler, state, exec_order.id, qty, true);
 
                 let reduce_order = state.order_pool[reduce_idx].order;
                 handler.on_execute_order(&reduce_order, price, qty);
@@ -1849,11 +1860,7 @@ fn execute_matching_chain_against_incoming<H: MarketHandler>(
                 book.update_matching_price(&exec_order, lvl_price);
             }
             state.order_pool[executing_idx].order.executed_quantity += qty;
-            if exec_order.is_aon() {
-                let _ = delete_order_internal(handler, state, exec_order.id, true);
-            } else {
-                let _ = reduce_order_internal(handler, state, exec_order.id, qty, true);
-            }
+            let _ = reduce_order_internal(handler, state, exec_order.id, qty, true);
 
             handler.on_execute_order(incoming, lvl_price, qty);
             {
@@ -1885,16 +1892,11 @@ fn execute_matching_chain<H: MarketHandler>(
     while volume > 0
         && let Some(lvl_idx) = lvl_opt
     {
-        let (lvl_price, next_lvl_opt, mut executing_idx) = {
+        let (next_lvl_opt, mut executing_idx) = {
             let book = state.order_books[sym_idx].as_ref().unwrap();
             let lvl = &book.level_pool[lvl_idx];
-            (
-                lvl.level.price,
-                book.next_level_idx(kind, lvl.level.price),
-                lvl.head,
-            )
+            (book.next_level_idx(kind, lvl.level.price), lvl.head)
         };
-        let _ = lvl_price;
 
         while volume > 0 && executing_idx != NONE {
             let (next_idx, exec_order) = {
@@ -1903,28 +1905,19 @@ fn execute_matching_chain<H: MarketHandler>(
             };
 
             let qty = if exec_order.is_aon() {
-                let q = exec_order.leaves_quantity;
-                handler.on_execute_order(&exec_order, price, q);
-                {
-                    let book = state.order_books[sym_idx].as_mut().unwrap();
-                    book.update_last_price(&exec_order, price);
-                    book.update_matching_price(&exec_order, price);
-                }
-                state.order_pool[executing_idx].order.executed_quantity += q;
-                let _ = delete_order_internal(handler, state, exec_order.id, true);
-                q
+                exec_order.leaves_quantity
             } else {
-                let q = exec_order.leaves_quantity.min(volume);
-                handler.on_execute_order(&exec_order, price, q);
-                {
-                    let book = state.order_books[sym_idx].as_mut().unwrap();
-                    book.update_last_price(&exec_order, price);
-                    book.update_matching_price(&exec_order, price);
-                }
-                state.order_pool[executing_idx].order.executed_quantity += q;
-                let _ = reduce_order_internal(handler, state, exec_order.id, q, true);
-                q
+                exec_order.leaves_quantity.min(volume)
             };
+
+            handler.on_execute_order(&exec_order, price, qty);
+            {
+                let book = state.order_books[sym_idx].as_mut().unwrap();
+                book.update_last_price(&exec_order, price);
+                book.update_matching_price(&exec_order, price);
+            }
+            state.order_pool[executing_idx].order.executed_quantity += qty;
+            let _ = reduce_order_internal(handler, state, exec_order.id, qty, true);
 
             volume -= qty;
             executing_idx = next_idx;
