@@ -5,7 +5,7 @@
 //! 运行方式：
 //! `cargo run --example 02_custom_handler`
 
-use matchcore::{
+use matchbook::{
     ErrorCode, Level, MarketHandler, MarketManager, Order, OrderBook, OrderId, Symbol,
 };
 

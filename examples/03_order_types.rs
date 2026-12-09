@@ -6,7 +6,7 @@
 //! 运行方式：
 //! `cargo run --example 03_order_types`
 
-use matchcore::{MarketManager, Order, Symbol, TimeInForce};
+use matchbook::{MarketManager, Order, Symbol, TimeInForce};
 
 fn reset_book() -> MarketManager {
     let mut engine = MarketManager::new().with_matching(true);

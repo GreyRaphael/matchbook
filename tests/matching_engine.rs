@@ -1,6 +1,6 @@
 //! 撮合引擎核心集成测试（完整覆盖 16 组撮合场景与订单全生命周期操作）。
 
-use matchcore::{ErrorCode, MarketHandler, MarketManager, Order, OrderBook, Symbol, TimeInForce};
+use matchbook::{ErrorCode, MarketHandler, MarketManager, Order, OrderBook, Symbol, TimeInForce};
 
 fn setup_market() -> MarketManager {
     let mut market = MarketManager::new().with_matching(true);

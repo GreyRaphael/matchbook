@@ -1,6 +1,6 @@
 //! 做市商双边报价（`add_quote`）原子性与撮合语义专项测试。
 
-use matchcore::{ErrorCode, Level, MarketHandler, MarketManager, Order, OrderBook, Quote, Symbol};
+use matchbook::{ErrorCode, Level, MarketHandler, MarketManager, Order, OrderBook, Quote, Symbol};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Event {

@@ -13,7 +13,7 @@ use crate::types::{OrderId, OrderSide, OrderType, Price, Quantity, SymbolId, Tim
 /// 推荐使用 [`Order::buy_limit`]、[`Order::sell_market`] 等语义化构造器配合链式方法创建：
 ///
 /// ```
-/// use matchcore::{Order, TimeInForce};
+/// use matchbook::{Order, TimeInForce};
 ///
 /// let order = Order::buy_limit(1, 0, 100, 50)
 ///     .with_tif(TimeInForce::Ioc);

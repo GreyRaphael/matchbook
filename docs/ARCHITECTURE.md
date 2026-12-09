@@ -1,6 +1,6 @@
-# matchcore 架构设计文档
+# matchbook 架构设计文档
 
-本文档面向需要理解 `matchcore` 内部实现、复杂度特征及内存布局的团队开发者，解释在 **100% Safe Rust** 下如何实现比肩甚至超越 C++ 裸指针方案的单线程撮合性能。
+本文档面向需要理解 `matchbook` 内部实现、复杂度特征及内存布局的团队开发者，解释在 **100% Safe Rust** 下如何实现比肩甚至超越 C++ 裸指针方案的单线程撮合性能。
 
 ---
 
@@ -45,7 +45,7 @@
 
 在 C++（如 CppTrader）中，订单节点与价格档位通常通过裸指针相互引用（`OrderNode` 内嵌 `prev/next` 指针及 `LevelNode*` 反向指针）。在 Rust 中若直接用 `Rc<RefCell<...>>` 或标准库 `LinkedList` 会带来引用计数、动态借用检查与大量堆分配开销。
 
-`matchcore` 采用 **连续数组对象池 `Slab<T>` + `u32` 槽位索引**：
+`matchbook` 采用 **连续数组对象池 `Slab<T>` + `u32` 槽位索引**：
 - **零热路径堆分配**：空槽位在原数组内以侵入式 `free_head: u32` 单链表串起，分配与回收严格 **O(1)**，无需通用内存分配器做空闲块合并（优于 CppTrader 的 first-fit 页式分配器）。
 - **更高的 Cache 密度**：`prev: u32`、`next: u32`、`level_idx: u32` 合计仅占 **12 字节**（相比 64 位下三个裸指针的 24 字节减半），相邻节点紧密排列在同一块连续内存中。
 - **100% Safe Rust**：全局开启 `#![forbid(unsafe_code)]`，没有悬垂指针或释放后使用风险。
@@ -70,7 +70,7 @@
 ### 2.4 SwissTable + Murmur3 `fmix64`（`FastHasher`）
 
 Rust 标准库 `HashMap` 底层采用基于 SIMD 并行探测的 `hashbrown`（Google SwissTable），但其默认哈希器 SipHash 1-3 面向抗碰撞而非极致整型性能。
-`matchcore` 针对连续递增的 `u64` 订单 ID 实现了与 CppTrader `FastHash` 等价的 MurmurHash3 `fmix64` 混合器，并预设 `16,384` 初始桶容量，兼顾极低哈希计算成本与无墓碑高性能删除。
+`matchbook` 针对连续递增的 `u64` 订单 ID 实现了与 CppTrader `FastHash` 等价的 MurmurHash3 `fmix64` 混合器，并预设 `16,384` 初始桶容量，兼顾极低哈希计算成本与无墓碑高性能删除。
 
 ### 2.5 泛型静态分发 `MarketHandler`
 

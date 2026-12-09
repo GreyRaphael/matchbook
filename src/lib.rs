@@ -1,4 +1,4 @@
-//! # matchcore
+//! # matchbook
 //!
 //! 高性能、纯 Safe Rust 实现的单线程订单簿与撮合引擎核心库。
 //!
@@ -18,7 +18,7 @@
 //! ## 快速开始
 //!
 //! ```
-//! use matchcore::{MarketManager, Order, Symbol};
+//! use matchbook::{MarketManager, Order, Symbol};
 //!
 //! let mut engine = MarketManager::new().with_matching(true);
 //! let sym = Symbol::new(0, "BTCUSDT");

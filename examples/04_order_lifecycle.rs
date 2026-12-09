@@ -6,7 +6,7 @@
 //! 运行方式：
 //! `cargo run --example 04_order_lifecycle`
 
-use matchcore::{MarketManager, Order, Symbol};
+use matchbook::{MarketManager, Order, Symbol};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut engine = MarketManager::new().with_matching(true);

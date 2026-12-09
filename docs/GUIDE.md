@@ -1,6 +1,6 @@
-# matchcore 团队接入指南（GUIDE）
+# matchbook 团队接入指南（GUIDE）
 
-本指南面向在业务服务中使用 `matchcore` 的团队成员，汇总了接入约定、错误处理规范、事件回调顺序与性能调优建议。
+本指南面向在业务服务中使用 `matchbook` 的团队成员，汇总了接入约定、错误处理规范、事件回调顺序与性能调优建议。
 
 ---
 
@@ -24,7 +24,7 @@
 ### 1.3 常见订单类型构造速查
 
 ```rust
-use matchcore::{Order, TimeInForce};
+use matchbook::{Order, TimeInForce};
 
 // 1. 普通限价单（GTC）
 let limit = Order::buy_limit(1, 0, 50_000, 10);
@@ -50,7 +50,7 @@ let trail = Order::trailing_sell_stop_limit(9, 0, 49_000, 48_900, 10, -500, -100
 
 ## 2. 错误码与双通道通知规范
 
-`matchcore` 采用 Rust 风格错误处理：所有可失败接口均返回 `Result<(), ErrorCode>`。
+`matchbook` 采用 Rust 风格错误处理：所有可失败接口均返回 `Result<(), ErrorCode>`。
 
 - **标的与订单簿操作**（`add_symbol`、`delete_symbol`、`add_order_book`、`delete_order_book`、`execute_order`、`execute_order_at`）：仅通过 `Err(ErrorCode)` 返回失败原因。
 - **订单与报价操作**（`add_order`、`reduce_order`、`modify_order`、`mitigate_order`、`replace_order`、`delete_order`、`add_quote`）：失败时会**先调用 `MarketHandler::on_*_failed` 回调**，再返回 `Err(ErrorCode)`。业务层既可以直接用 `?` / `match` 同步处理，也可以由下游审计模块统一收集回调日志。

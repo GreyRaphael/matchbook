@@ -1,10 +1,10 @@
-# matchcore
+# matchbook
 
 [![Rust Edition](https://img.shields.io/badge/Rust-2024%20Edition-orange.svg)](#)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-std%20only-brightgreen.svg)](#)
 [![Safe Rust](https://img.shields.io/badge/unsafe-forbidden-blue.svg)](#)
 
-**`matchcore`** 是一个基于 **Rust 2024 Edition** 实现的高性能、单线程订单簿与撮合引擎核心库（`#![forbid(unsafe_code)]`、零第三方运行时依赖）。
+**`matchbook`** 是一个基于 **Rust 2024 Edition** 实现的高性能、单线程订单簿与撮合引擎核心库（`#![forbid(unsafe_code)]`、零第三方运行时依赖）。
 
 其核心设计吸收了超低延迟撮合引擎（CppTrader）的经典数据结构思想，并用纯 Safe Rust 重构为**索引式对象池 + 侵入式双向链表 + SIMD SwissTable + B-Tree 价位树 + 编译期静态分发回调**，兼顾极致的单线程吞吐性能与团队友好的强类型 API。
 
@@ -34,13 +34,13 @@
 
 ```toml
 [dependencies]
-matchcore = { path = "../matchcore" }
+matchbook = "0.1"
 ```
 
 ### Quickstart 示例
 
 ```rust
-use matchcore::{MarketManager, Order, Symbol};
+use matchbook::{MarketManager, Order, Symbol};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 创建撮合引擎（默认零开销空处理器）并开启自动撮合

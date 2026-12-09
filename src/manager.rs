@@ -53,7 +53,7 @@ impl EngineState {
 ///
 /// # 示例
 /// ```
-/// use matchcore::{MarketManager, Order, Symbol};
+/// use matchbook::{MarketManager, Order, Symbol};
 ///
 /// let mut engine = MarketManager::new().with_matching(true);
 /// let sym = Symbol::new(0, "BTCUSDT");

@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use matchcore::{MarketManager, Order, Quote, Symbol};
+use matchbook::{MarketManager, Order, Quote, Symbol};
 
 struct FastRng(u64);
 
@@ -177,7 +177,7 @@ fn bench_mixed_matching_workload() {
 }
 
 fn main() {
-    println!("=== matchcore 单线程性能基准测试 ===");
+    println!("=== matchbook 单线程性能基准测试 ===");
     bench_insert_cancel();
     bench_mixed_matching_workload();
 }

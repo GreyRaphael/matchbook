@@ -4,7 +4,7 @@ use std::fmt;
 
 /// 撮合引擎操作返回的状态错误码。
 ///
-/// 在 `matchcore` 中，所有可能失败的操作都会返回 `Result<(), ErrorCode>`；
+/// 在 `matchbook` 中，所有可能失败的操作都会返回 `Result<(), ErrorCode>`；
 /// 对于订单与报价相关操作，在返回 `Err(code)` 的同时也会触发
 /// `MarketHandler` 对应的失败回调（如 `on_add_order_failed`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

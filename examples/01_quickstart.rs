@@ -5,7 +5,7 @@
 //! 运行方式：
 //! `cargo run --example 01_quickstart`
 
-use matchcore::{MarketManager, Order, Symbol};
+use matchbook::{MarketManager, Order, Symbol};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1. 创建撮合引擎（使用零开销默认空处理器）并开启自动撮合

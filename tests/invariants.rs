@@ -1,6 +1,6 @@
 //! 高频随机混合操作流下的订单簿不变量校验测试。
 
-use matchcore::{MarketManager, Order, Quote, Symbol, TimeInForce};
+use matchbook::{MarketManager, Order, Quote, Symbol, TimeInForce};
 
 struct Rng(u64);
 

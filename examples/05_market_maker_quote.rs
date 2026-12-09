@@ -6,7 +6,7 @@
 //! 运行方式：
 //! `cargo run --example 05_market_maker_quote`
 
-use matchcore::{ErrorCode, MarketHandler, MarketManager, Order, Quote, Symbol};
+use matchbook::{ErrorCode, MarketHandler, MarketManager, Order, Quote, Symbol};
 
 #[derive(Default)]
 struct QuoteObserver {
