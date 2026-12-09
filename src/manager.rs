@@ -1242,8 +1242,18 @@ fn match_book<H: MarketHandler>(handler: &mut H, state: &mut EngineState, sym_id
                 state.order_pool[reduce_idx].order.executed_quantity += qty;
                 let _ = reduce_order_internal(handler, state, reduce_order.id, qty, true);
 
-                bid_ord_idx = next_bid;
-                ask_ord_idx = next_ask;
+                match bid_leaves.cmp(&ask_leaves) {
+                    std::cmp::Ordering::Less => {
+                        bid_ord_idx = next_bid;
+                    }
+                    std::cmp::Ordering::Greater => {
+                        ask_ord_idx = next_ask;
+                    }
+                    std::cmp::Ordering::Equal => {
+                        bid_ord_idx = next_bid;
+                        ask_ord_idx = next_ask;
+                    }
+                }
             }
 
             // 盘口变化后尝试激活止损买单与止损卖单

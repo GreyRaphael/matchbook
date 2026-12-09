@@ -536,6 +536,49 @@ fn test_16_manual_matching() {
     market.match_all();
     assert_eq!(book_orders(market.order_book(0).unwrap()), (3, 4));
     assert_eq!(book_volume(market.order_book(0).unwrap()), (60, 65));
+    // 卖 20 档位按 FIFO 应依次吃完 13(30)、14(25) 并部分成交 15(5/10)，仅剩最后入簿的 15
+    assert!(market.order(13).is_none());
+    assert!(market.order(14).is_none());
+    assert_eq!(market.order(15).unwrap().leaves_quantity, 5);
+}
+
+#[test]
+fn test_manual_matching_preserves_strict_fifo_priority() {
+    #[derive(Default)]
+    struct ExecTracker {
+        executions: Vec<(u64, u64, u64)>,
+    }
+
+    impl MarketHandler for ExecTracker {
+        fn on_execute_order(&mut self, order: &Order, price: u64, quantity: u64) {
+            self.executions.push((order.id, price, quantity));
+        }
+    }
+
+    let mut market = MarketManager::with_handler(ExecTracker::default());
+    let sym = Symbol::new(0, "FIFO");
+    market.add_symbol(sym).unwrap();
+    market.add_order_book(sym).unwrap();
+
+    // 同价位 100：买盘 [B1(10), B2(10)]，卖盘 [A1(30), A2(10)]
+    market.add_order(Order::buy_limit(1, 0, 100, 10)).unwrap();
+    market.add_order(Order::buy_limit(2, 0, 100, 10)).unwrap();
+    market.add_order(Order::sell_limit(3, 0, 100, 30)).unwrap();
+    market.add_order(Order::sell_limit(4, 0, 100, 10)).unwrap();
+
+    market.match_all();
+
+    // A1(30) 必须先被 B1(10) 与 B2(10) 连续成交至剩余 10，绝不能跳过 A1 去成交 A2
+    assert!(market.order(1).is_none());
+    assert!(market.order(2).is_none());
+    assert_eq!(market.order(3).unwrap().leaves_quantity, 10);
+    assert_eq!(market.order(3).unwrap().executed_quantity, 20);
+    assert_eq!(market.order(4).unwrap().leaves_quantity, 10);
+    assert_eq!(market.order(4).unwrap().executed_quantity, 0);
+    assert_eq!(
+        market.handler().executions,
+        vec![(1, 100, 10), (3, 100, 10), (2, 100, 10), (3, 100, 10)]
+    );
 }
 
 #[test]
